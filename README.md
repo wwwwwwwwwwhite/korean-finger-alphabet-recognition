@@ -2,8 +2,8 @@
 
 A local-first web app for collecting Korean fingerspelling samples, training a
 Random Forest classifier, and trying real-time recognition from a webcam. It
-recognizes the basic Korean consonant and vowel labels, plus custom static
-gesture labels added by the user. It does not translate sentences or use
+recognizes the basic Korean consonant and vowel labels, plus user-recorded
+dynamic action labels. It does not translate arbitrary sentences or use
 ASL/JSL label mappings.
 
 ## Important: gestures, data, and expected accuracy
@@ -16,9 +16,9 @@ but the verified entries do not provide a complete letter-by-letter pose chart
 or establish which of the requested letters require movement. The app
 intentionally does **not** make up pose instructions. Check an authoritative
 Korean fingerspelling chart before collecting each label. If the standard
-requires a moving gesture for a letter, this first version's static 21-point
-frame classifier cannot represent that temporal gesture; collect only verified
-static forms until sequence modeling is added.
+requires a moving gesture for a letter, the static 21-point frame classifier
+cannot represent that temporal gesture; use Dynamic Actions with verified
+examples instead.
 
 No verified, clearly licensed Korean fingerspelling dataset or ready-to-use
 model for this exact MediaPipe + scikit-learn pipeline was identified:
@@ -35,18 +35,22 @@ model for this exact MediaPipe + scikit-learn pipeline was identified:
 
 Accordingly, this project starts with an **empty dataset and no trained
 classifier**. Live predictions remain unavailable until you collect data and
-train. No random or fabricated predictions are shown. Custom labels are for
-static hand shapes only; moving word gestures such as “안녕하세요” (hello) or
-“감사합니다” (thank you) require
-sequence modeling and are not recognized as actions by this frame-based model.
-Recognition quality depends on the quality and diversity of the user's labeled
-captures.
+train. No random or fabricated predictions are shown. The Dynamic Actions page
+lets you record your own short movement clips (for example, labels such as
+“안녕하세요” or “이름”) and train a separate temporal classifier. Live
+Recognition can then run the static alphabet and dynamic action classifiers
+side by side and add both kinds of predictions to one ordered text stream. It
+recognizes only the letters and actions you have trained; it is not a pretrained
+Korean Sign Language dictionary, general sentence translator, or recognizer for
+unseen signs. Recognition quality depends on the quality and diversity of the
+user's labeled captures.
 
 ## Features
 
 - React + TypeScript + Vite frontend.
-- MediaPipe Tasks Vision hand tracking in the browser; draws and sends the
-  21 hand landmarks' `x`, `y`, and `z` values. Camera video is not uploaded.
+- MediaPipe Tasks Vision tracking in the browser. Static capture uses 21 hand
+  landmarks; Dynamic Actions uses both hands and eight upper-body pose points.
+  Camera video and face landmarks are not stored or uploaded.
 - FastAPI backend with CSV-backed capture, category counts, sample deletion,
   custom label persistence/deletion, and CSV export.
 - Landmark centering/scaling normalization, same-class near-duplicate
@@ -58,8 +62,12 @@ captures.
   make metrics optimistic; the report displays this caveat. Use varied captures
   and do not treat a small test score as a real-world guarantee.
 - Real-time prediction confidence threshold and recent-frame smoothing.
-- Automatic or manual letter confirmation, undo, clear, and Unicode Hangul
-  syllable composition (initial, medial, and final consonant), including
+- Unified live recognition page with Both, Letters, and Actions modes. The
+  alphabet and action classifiers remain independently trained, but share a
+  camera view and ordered text output. The action model uses both hands plus
+  shoulders, elbows, wrists, and hips from the upper-body pose.
+- Automatic stable prediction input, undo, clear, and Unicode Hangul syllable
+  composition (initial, medial, and final consonant), including
   sequential compound vowels such as `ㅗ+ㅏ=ㅘ`, `ㅜ+ㅓ=ㅝ`,
   `ㅜ+ㅔ=ㅞ`, and `ㅡ+ㅣ=ㅢ`.
 
@@ -75,6 +83,16 @@ and at least two labels must be represented. Labels with no samples are not
 included in training. Near-identical normalized landmarks for the same label
 are rejected; move or reorient the hand between captures. This minimum is not
 a promise of good accuracy.
+
+Dynamic action labels are trained separately: record at least **3 clips for
+each of at least 2 action labels**. Each clip contains 12–120 sampled frames,
+with at least 12 frames where a hand is detected. Keep the signing hands,
+shoulders, elbows, and wrists in view. Vary
+timing, position, and performance between clips. The evaluation is a stratified
+clip-level holdout, so clips recorded in the same session may still make the
+score optimistic. To build a phrase such as “안녕하세요, 제
+이름은 …”, record and train each word/action you want to detect, then perform
+them in order; this is word-label concatenation, not linguistic translation.
 
 ## Requirements
 
@@ -134,18 +152,30 @@ Open [http://localhost:5173](http://localhost:5173). The Vite dev server proxies
 3. Open **Model Training** and train after at least two labels each have three
    accepted samples. Every label with captured samples must meet that minimum.
    Review the holdout scores, per-class recall, and confusion matrix.
-4. Open **Live Recognition**, allow camera access, and choose a confidence
-   threshold. **Auto-add stable letters** is on by default: a prediction is
-   appended once after it remains stable and above threshold for about 700 ms.
-   The same held pose will not repeat; show another letter or briefly remove
-   your hand to re-arm it for repeated letters. Turn auto-add off to use the
-   manual **Confirm letter** button instead.
+4. Open **Live Recognition**, allow camera access, and choose **Both**,
+   **Letters**, or **Actions**. Both trained models run together in Both mode;
+   stable letters are composed into Hangul syllables, while action labels are
+   added to the same text stream. Choose separate confidence thresholds for
+   letters and actions. To repeat a held letter or action, show another label
+   or briefly remove your hand(s) to re-arm recognition.
+5. Open **Dynamic Actions** to enter a word/action label, keep your upper body
+   and signing hands in the camera view, record one complete motion per clip,
+   and save it. Capture at least three varied clips each for two or more
+   labels, then train the separate action model. Return to **Live Recognition**
+   and choose Actions or Both; stable labels are appended alongside any
+   recognized letters. Remove your hands from the frame between repeated
+   identical signs to re-arm that label.
 
-Adding or deleting samples invalidates the saved model, so retrain before
-recognition. Captured landmarks are stored in `data/dataset.csv`; the classifier
-is stored in `data/random_forest.joblib`; custom labels are stored in
-`data/custom_labels.json`. These are local and ignored by Git. Back up the CSV
-and custom-label file if you want to preserve your collection.
+Adding or deleting samples invalidates the corresponding saved model, so
+retrain before recognition. Captured alphabet landmarks are stored in
+`data/dataset.csv`; the alphabet classifier is stored in
+`data/random_forest.joblib`; custom alphabet labels are stored in
+`data/custom_labels.json`. Dynamic clips and their separate classifier are
+stored in `data/action_samples_body.json` and
+`data/action_random_forest_body.joblib`. Existing single-hand action clips
+remain in `data/action_samples.json` and are intentionally not used to train
+the new bilateral model. These are local and ignored by Git. Back up the data
+files if you want to preserve your collections.
 
 ## API overview
 
@@ -160,10 +190,20 @@ and custom-label file if you want to preserve your collection.
 - `GET /api/samples/export`
 - `POST /api/train`
 - `POST /api/predict` with 21 `{x,y,z}` points
+- `GET /api/actions/summary` and `GET /api/actions/samples`
+- `POST /api/actions/samples` with a label and 12–120 sampled frames containing
+  left/right hand landmarks plus eight upper-body pose landmarks (at least 12
+  frames must have a detected hand)
+- `DELETE /api/actions/samples/{sample_id}`
+- `POST /api/actions/train`
+- `POST /api/actions/predict` with a bilateral hand and upper-body frame sequence
 
 `POST /api/train` returns `409` with per-label counts until at least two labels
 with samples meet the minimum. `POST /api/predict` returns `404` until a model
-has been trained. Dataset changes invalidate the saved model.
+has been trained. The action training endpoint similarly requires three clips
+for each of at least two action labels. New action clips invalidate only the
+action model; alphabet dataset changes continue to invalidate only the static
+model.
 
 The local startup script and manual backend command use Uvicorn reload mode so
 backend source changes are picked up automatically. If an older server process

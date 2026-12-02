@@ -10,3 +10,5 @@ data/*.csv
 data/*.joblib
 data/*.pkl
 data/custom_labels.json
+data/action_samples.json
+data/action_samples_body.json

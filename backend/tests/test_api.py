@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import main
+from app.action_storage import ActionDatasetStore
 from app.constants import LABELS
 from app.storage import DatasetStore
 
@@ -15,6 +16,7 @@ def client(monkeypatch):
     data_dir = Path(__file__).resolve().parents[1] / ".test-data"
     shutil.rmtree(data_dir, ignore_errors=True)
     monkeypatch.setattr(main, "store", DatasetStore(data_dir))
+    monkeypatch.setattr(main, "action_store", ActionDatasetStore(data_dir))
     try:
         yield TestClient(main.app)
     finally:
@@ -30,6 +32,20 @@ def landmarks(seed=0):
         }
         for index in range(21)
     ]
+
+
+def action_frames(seed=0):
+    frames = []
+    for frame_index in range(16):
+        frame_seed = seed + frame_index * 0.07
+        frames.append(
+            {
+                "left_hand": landmarks(frame_seed),
+                "right_hand": landmarks(frame_seed + 0.4),
+                "upper_body": landmarks(frame_seed + 0.8)[:8],
+            }
+        )
+    return frames
 
 
 def test_dataset_crud_and_export(client):
@@ -147,6 +163,7 @@ def test_training_requires_all_labels_and_prediction_requires_model(client):
     assert client.get("/api/health").json() == {
         "status": "ok",
         "model_ready": False,
+        "action_model_ready": False,
     }
     for seed in (0, 5):
         response = client.post(
@@ -234,7 +251,7 @@ def test_training_report_and_prediction(client):
         "test_size",
     }.issubset(report)
     assert report["train_size"] + report["test_size"] == 3 * len(LABELS)
-    assert "Capture sessions are not tracked" in report["metric_caveat"]
+    assert "수집 세션은 추적하지 않으므로" in report["metric_caveat"]
     assert all(
         0.0 <= report[metric] <= 1.0
         for metric in ("accuracy", "precision", "recall", "f1_score")
@@ -257,3 +274,105 @@ def test_training_report_and_prediction(client):
     assert added_sample.status_code == 201
     assert client.get("/api/model/report").status_code == 404
     assert client.post("/api/predict", json={"landmarks": landmarks(0)}).status_code == 404
+
+
+def test_action_capture_training_prediction_and_invalidation(client):
+    assert client.get("/api/actions/summary").json() == {"total": 0, "by_label": {}}
+    assert client.post(
+        "/api/actions/samples",
+        json={"label": "안녕하세요", "frames": action_frames()[:11]},
+    ).status_code == 422
+    assert client.post(
+        "/api/actions/samples",
+        json={
+            "label": "안녕하세요",
+            "frames": [
+                {
+                    "left_hand": landmarks(),
+                    "right_hand": landmarks(1),
+                    "upper_body": landmarks(2)[:8],
+                }
+            ] * 12,
+        },
+    ).status_code == 201
+    assert client.post("/api/actions/train").status_code == 409
+
+    sample_ids = []
+    for label, offset in (("안녕하세요", 0), ("이름", 50)):
+        for variation in range(3):
+            response = client.post(
+                "/api/actions/samples",
+                json={
+                    "label": label,
+                    "frames": action_frames(offset + variation * 3),
+                },
+            )
+            assert response.status_code == 201
+            sample_ids.append(response.json()["id"])
+
+    assert client.get("/api/actions/summary").json() == {
+        "total": 7,
+        "by_label": {"안녕하세요": 4, "이름": 3},
+    }
+    assert len(client.get("/api/actions/samples").json()) == 7
+
+    training = client.post("/api/actions/train")
+    assert training.status_code == 200
+    report = training.json()
+    assert report["labels"] == ["안녕하세요", "이름"]
+    assert report["train_size"] + report["test_size"] == 7
+    assert client.get("/api/health").json()["action_model_ready"] is True
+    assert client.get("/api/actions/report").status_code == 200
+
+    prediction = client.post(
+        "/api/actions/predict",
+        json={"frames": action_frames(1)},
+    )
+    assert prediction.status_code == 200
+    assert prediction.json()["label"] in {"안녕하세요", "이름"}
+    assert 0.0 <= prediction.json()["confidence"] <= 1.0
+
+    assert client.delete(
+        f"/api/actions/samples/{sample_ids[0]}"
+    ).status_code == 204
+    assert client.get("/api/health").json()["action_model_ready"] is False
+    assert client.get("/api/actions/report").status_code == 404
+
+
+def test_action_capture_rejects_bad_frame_shape_and_label(client):
+    malformed_frames = action_frames()
+    malformed_frames[0]["left_hand"] = landmarks()[:20]
+    assert client.post(
+        "/api/actions/samples",
+        json={"label": "안녕하세요", "frames": malformed_frames},
+    ).status_code == 422
+    malformed_frames = action_frames()
+    malformed_frames[0]["upper_body"] = landmarks()[:7]
+    assert client.post(
+        "/api/actions/samples",
+        json={"label": "안녕하세요", "frames": malformed_frames},
+    ).status_code == 422
+    assert client.post(
+        "/api/actions/samples",
+        json={"label": "   ", "frames": action_frames()},
+    ).status_code == 422
+    untracked_frames = action_frames()
+    for frame in untracked_frames:
+        frame["left_hand"] = None
+        frame["right_hand"] = None
+    assert client.post(
+        "/api/actions/samples",
+        json={"label": "안녕하세요", "frames": untracked_frames},
+    ).status_code == 422
+
+
+def test_new_action_dataset_is_separate_from_legacy_single_hand_data(client):
+    legacy_path = main.store.data_dir / "action_samples.json"
+    legacy_path.parent.mkdir(parents=True, exist_ok=True)
+    legacy_path.write_text('[{"frames":[[]]}]', encoding="utf-8")
+    assert client.get("/api/actions/summary").json() == {"total": 0, "by_label": {}}
+    assert client.post(
+        "/api/actions/samples",
+        json={"label": "안녕하세요", "frames": action_frames()},
+    ).status_code == 201
+    assert legacy_path.read_text(encoding="utf-8") == '[{"frames":[[]]}]'

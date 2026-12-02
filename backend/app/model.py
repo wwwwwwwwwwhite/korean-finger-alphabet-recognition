@@ -106,9 +106,9 @@ def train_model(samples: list[dict[str, Any]], data_dir: Path) -> dict[str, Any]
         "train_size": len(train_targets),
         "test_size": len(test_targets),
         "metric_caveat": (
-            "Metrics use a stratified sample-level holdout after rejecting near-identical "
-            "same-label landmarks. Capture sessions are not tracked, so correlated samples "
-            "from separate captures may still make these metrics optimistic."
+            "유사한 동일 라벨 랜드마크를 제외한 뒤 샘플 단위로 층화 분할해 평가했습니다. "
+            "수집 세션은 추적하지 않으므로 서로 다른 녹화에서 나온 상관된 샘플로 인해 "
+            "실제보다 지표가 높게 나타날 수 있습니다."
         ),
     }
 

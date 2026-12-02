@@ -91,6 +91,27 @@ h1, h2, h3, p { margin-top: 0; }
 .right-column { display: flex; flex-direction: column; gap: 14px; }
 .right-column .panel { padding: 16px 18px; }
 .recognition-panel { position: relative; }
+.recognition-panel .panel-heading.compact { margin-bottom: 8px; }
+.recognition-modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin: 0 0 8px; padding: 4px; background: #f5f5f9; border-radius: 9px; }
+.recognition-mode { min-height: 31px; border: 0; border-radius: 6px; background: transparent; color: #858796; font-size: 9px; font-weight: 600; }
+.recognition-mode:hover { color: #5b4ed1; background: #fff; }
+.recognition-mode.selected { color: #5b4ed1; background: #fff; box-shadow: 0 1px 5px #292b3814; }
+.recognition-live-status { display: flex; flex-wrap: wrap; gap: 7px; }
+.recognition-live-status span { display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; border: 1px solid #eeecfa; border-radius: 7px; color: #858796; background: #fbfaff; font-size: 9px; }
+.recognition-live-status b { color: #5b50bd; font-size: 11px; }
+.recognition-settings { margin-top: 8px; border-top: 1px solid #f0eff5; padding-top: 7px; }
+.recognition-settings summary { color: #858796; cursor: pointer; font-size: 9px; font-weight: 600; }
+.recognition-settings[open] summary { margin-bottom: 10px; }
+.compact-prediction-meta { margin-bottom: 10px; }
+.recognition-settings .threshold-control { margin: 8px 0 4px; }
+.recognition-settings .threshold-control input { margin-top: 7px; }
+.action-live-summary { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 10px; min-height: 38px; margin: 2px 0 10px; padding: 0 10px; border: 1px solid #eeecfa; border-radius: 8px; background: #fbfaff; }
+.action-live-summary span { color: #a0a2ad; font-size: 8px; font-weight: 700; letter-spacing: .7px; }
+.action-live-summary b { color: #5b50bd; font-size: 12px; }
+.action-live-summary strong { color: #777a88; font-size: 10px; }
+.unified-auto-note { display: inline-flex; align-items: center; gap: 5px; margin-right: auto; color: #777a88; font-size: 9px; }
+.unified-auto-note svg { color: #35b885; }
+.action-open-recognition { width: 100%; margin-top: 12px; }
 .muted-icon { color: #a1a2b1; }
 .prediction-display { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 0 2px 12px; }
 .prediction-letter { width: 100%; min-width: 0; min-height: 92px; max-height: 180px; display: grid; place-items: center; overflow-y: auto; overflow-wrap: anywhere; word-break: break-word; text-align: center; background: #f4f2ff; color: #6558d7; border-radius: 14px; padding: 14px; font: 600 clamp(24px, 4vw, 38px)/1.3 Manrope, "Apple SD Gothic Neo", sans-serif; }
@@ -130,6 +151,25 @@ h1, h2, h3, p { margin-top: 0; }
 .muted { color: #9a9daa; }
 .capture-notice { margin-top: 13px; background: linear-gradient(110deg, #fff8f1, #fffaf5); border: 1px solid #f7eadc; color: #a0774d; padding: 10px 12px; border-radius: 9px; font-size: 10px; line-height: 1.5; }
 .capture-notice .pulse-dot { background: #e9954f; box-shadow: 0 0 0 3px #e9954f22; }
+.action-capture-controls { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; padding-top: 14px; }
+.action-label-field { display: grid; flex: 1; gap: 6px; color: #777a88; font-size: 9px; font-weight: 600; }
+.action-label-input { width: 100%; height: 35px; padding: 0 10px; border: 1px solid #e7e8ee; border-radius: 7px; color: var(--ink); outline: none; }
+.action-label-input:focus { border-color: #a59bf4; box-shadow: 0 0 0 3px #a59bf426; }
+.action-guide { display: flex; align-items: flex-start; gap: 8px; margin-top: 14px; padding: 10px 11px; border: 1px solid #f2e9cd; border-radius: 8px; background: #fffbef; color: #95865f; font-size: 9px; line-height: 1.55; }
+.action-guide svg { flex: 0 0 auto; margin-top: 1px; }
+.action-prediction { min-height: 85px; font-size: clamp(20px, 3vw, 30px); }
+.action-output { min-height: 74px; }
+.action-text-actions { justify-content: flex-end; }
+.action-dataset-panel { padding: 16px 18px; }
+.action-count-list { display: grid; gap: 5px; padding: 9px 0; border-top: 1px solid #f0f0f4; border-bottom: 1px solid #f0f0f4; }
+.action-count-item { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 9px; min-height: 25px; color: #676a78; font-size: 10px; }
+.action-count-item span { min-width: 0; overflow-wrap: anywhere; }
+.action-count-item b { color: #777a88; font-size: 9px; }
+.action-count-item small { color: #8c82dc; font-size: 8px; text-align: right; }
+.action-sample-list { max-height: 145px; }
+.action-sample-label { max-width: 65%; }
+.action-report { display: grid; gap: 5px; margin-top: 13px; padding: 10px; border-radius: 7px; background: #f5f4ff; color: #6b60bf; font-size: 9px; line-height: 1.5; }
+.action-report span { color: #8985a4; }
 .dataset-panel { padding: 18px; }
 .export-button { width: 32px; height: 32px; }
 .collection-picker { padding: 14px 0; border-top: 1px solid #f0f0f4; border-bottom: 1px solid #f0f0f4; }
@@ -287,4 +327,5 @@ button:focus-visible { outline: 3px solid #aaa1f4; outline-offset: 2px; }
   .collection-picker .custom-chip { width: auto; }
   .collection-picker .custom-group-label { width: 48px; flex-basis: 48px; }
   .capture-controls { align-items: flex-start; flex-direction: column; gap: 11px; }
+  .action-capture-controls { align-items: stretch; flex-direction: column; }
 }

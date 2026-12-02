@@ -7,6 +7,14 @@ from typing import Any, Optional
 from fastapi import FastAPI, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 
+from .action_model import (
+    invalidate_action_model,
+    load_action_model,
+    predict_action,
+    train_action_model,
+)
+from .action_schemas import ActionPredictionInput, ActionSampleInput
+from .action_storage import ActionDatasetStore
 from .constants import MIN_SAMPLES_PER_LABEL
 from .model import invalidate_model, load_model, predict, train_model
 from .schemas import CustomLabelInput, PredictionInput, SampleInput, SampleUpdate
@@ -26,6 +34,7 @@ app.add_middleware(
 )
 
 store = DatasetStore()
+action_store = ActionDatasetStore()
 
 
 def _data_dir() -> Path:
@@ -42,6 +51,7 @@ def health() -> dict[str, Any]:
     return {
         "status": "ok",
         "model_ready": load_model(_data_dir()) is not None,
+        "action_model_ready": load_action_model(_data_dir()) is not None,
     }
 
 
@@ -217,3 +227,75 @@ def predict_label(body: PredictionInput) -> dict[str, Any]:
     if artifact is None:
         raise HTTPException(status_code=404, detail="Model has not been trained")
     return predict(artifact, body.landmarks)
+
+
+@app.get("/api/actions/summary")
+def action_dataset_summary() -> dict[str, Any]:
+    samples = action_store.list_samples()
+    counts: dict[str, int] = {}
+    for sample in samples:
+        counts[sample["label"]] = counts.get(sample["label"], 0) + 1
+    return {"total": len(samples), "by_label": counts}
+
+
+@app.get("/api/actions/samples")
+def list_action_samples() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": sample["id"],
+            "label": sample["label"],
+            "frame_count": len(sample["frames"]),
+        }
+        for sample in action_store.list_samples()
+    ]
+
+
+@app.post("/api/actions/samples", status_code=status.HTTP_201_CREATED)
+def create_action_sample(body: ActionSampleInput) -> dict[str, Any]:
+    sample = action_store.create_sample(body.label, body.frames)
+    invalidate_action_model(_data_dir())
+    return {
+        "id": sample["id"],
+        "label": sample["label"],
+        "frame_count": sample["frame_count"],
+    }
+
+
+@app.delete("/api/actions/samples/{sample_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_action_sample(sample_id: str) -> Response:
+    if not action_store.delete_sample(sample_id):
+        raise HTTPException(status_code=404, detail="Action sample not found")
+    invalidate_action_model(_data_dir())
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.post("/api/actions/train")
+def train_actions() -> dict[str, Any]:
+    try:
+        return train_action_model(action_store.list_samples(), _data_dir())
+    except ValueError as exc:
+        if exc.args and isinstance(exc.args[0], dict):
+            raise HTTPException(status_code=409, detail=exc.args[0]) from exc
+        raise
+
+
+@app.get("/api/actions/report")
+def action_model_report() -> dict[str, Any]:
+    try:
+        artifact = load_action_model(_data_dir())
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    if artifact is None:
+        raise HTTPException(status_code=404, detail="Action model has not been trained")
+    return artifact["report"]
+
+
+@app.post("/api/actions/predict")
+def predict_action_label(body: ActionPredictionInput) -> dict[str, Any]:
+    try:
+        artifact = load_action_model(_data_dir())
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    if artifact is None:
+        raise HTTPException(status_code=404, detail="Action model has not been trained")
+    return predict_action(artifact, body.frames)
