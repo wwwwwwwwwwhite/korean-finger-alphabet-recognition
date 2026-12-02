@@ -16,6 +16,11 @@ def client(monkeypatch):
     data_dir = Path(__file__).resolve().parents[1] / ".test-data"
     shutil.rmtree(data_dir, ignore_errors=True)
     monkeypatch.setattr(main, "store", DatasetStore(data_dir))
+    monkeypatch.setattr(
+        main,
+        "test_store",
+        DatasetStore(data_dir, csv_filename="test_dataset.csv"),
+    )
     monkeypatch.setattr(main, "action_store", ActionDatasetStore(data_dir))
     try:
         yield TestClient(main.app)
@@ -211,11 +216,18 @@ def test_custom_labels_can_be_saved_and_trained(client):
     assert client.get("/api/health").json()["model_ready"] is True
     assert (main.store.data_dir / "random_forest.joblib").exists()
 
+    test_sample = client.post(
+        "/api/test-samples",
+        json={"label": "你好", "landmarks": landmarks(90)},
+    )
+    assert test_sample.status_code == 201
     deleted_label = client.delete("/api/labels", params={"label": "你好"})
     assert deleted_label.status_code == 200
     assert deleted_label.json()["deleted_samples"] == 3
+    assert deleted_label.json()["deleted_test_samples"] == 1
     assert "你好" not in deleted_label.json()["labels"]
     assert client.get("/api/samples/summary").json()["total"] == 3
+    assert client.get("/api/test-samples/summary").json()["total"] == 0
     assert client.get("/api/samples", params={"label": "你好"}).status_code == 422
     assert client.get("/api/health").json()["model_ready"] is False
     assert not (main.store.data_dir / "random_forest.joblib").exists()
@@ -274,6 +286,122 @@ def test_training_report_and_prediction(client):
     assert added_sample.status_code == 201
     assert client.get("/api/model/report").status_code == 404
     assert client.post("/api/predict", json={"landmarks": landmarks(0)}).status_code == 404
+
+
+def test_independent_test_dataset_evaluation(client):
+    for label_index, label in enumerate(LABELS[:2]):
+        for variation in range(3):
+            trained = client.post(
+                "/api/samples",
+                json={
+                    "label": label,
+                    "landmarks": landmarks(label_index * 10 + variation),
+                },
+            )
+            assert trained.status_code == 201
+    assert client.post("/api/train").status_code == 200
+
+    duplicate = client.post(
+        "/api/test-samples",
+        json={"label": LABELS[0], "landmarks": landmarks(0)},
+    )
+    assert duplicate.status_code == 409
+    assert duplicate.json()["detail"]["code"] == "duplicate_sample"
+
+    for label_index, label in enumerate(LABELS[:2]):
+        response = client.post(
+            "/api/test-samples",
+            json={
+                "label": label,
+                "landmarks": landmarks(100 + label_index * 10),
+            },
+        )
+        assert response.status_code == 201
+
+    summary = client.get("/api/test-samples/summary").json()
+    assert summary["total"] == 2
+    assert summary["by_label"][LABELS[0]] == 1
+    assert len(client.get("/api/test-samples").json()) == 2
+    assert (main.store.data_dir / "test_dataset.csv").exists()
+    test_export = client.get("/api/test-samples/export")
+    assert test_export.status_code == 200
+    assert "landmarks" in test_export.text
+
+    report_response = client.post("/api/evaluate")
+    assert report_response.status_code == 200
+    report = report_response.json()
+    assert report["test_size"] == 2
+    diagonal = sum(report["confusion_matrix"][index][index] for index in range(2))
+    assert report["error_count"] == 2 - diagonal
+    assert report["error_rate"] == pytest.approx(1 - report["accuracy"])
+    assert sum(sum(row) for row in report["confusion_matrix"]) == 2
+    assert report["labels"] == LABELS[:2]
+    assert (main.store.data_dir / "independent_test_report.json").exists()
+    assert client.get("/api/evaluate/report").json() == report
+    report_export = client.get("/api/evaluate/export")
+    assert report_export.status_code == 200
+    assert "attachment;" in report_export.headers["content-disposition"]
+    assert report_export.json() == report
+
+    test_sample_id = client.get("/api/test-samples").json()[0]["id"]
+    assert client.delete(f"/api/test-samples/{test_sample_id}").status_code == 204
+    assert client.get("/api/test-samples/summary").json()["total"] == 1
+    assert client.get("/api/evaluate/report").status_code == 404
+
+
+def test_training_changes_invalidate_saved_independent_report(client):
+    for label_index, label in enumerate(LABELS[:2]):
+        for variation in range(3):
+            client.post(
+                "/api/samples",
+                json={
+                    "label": label,
+                    "landmarks": landmarks(label_index * 10 + variation),
+                },
+            )
+    assert client.post("/api/train").status_code == 200
+    for label_index, label in enumerate(LABELS[:2]):
+        assert client.post(
+            "/api/test-samples",
+            json={
+                "label": label,
+                "landmarks": landmarks(100 + label_index * 10),
+            },
+        ).status_code == 201
+    assert client.post("/api/evaluate").status_code == 200
+    assert client.get("/api/evaluate/export").status_code == 200
+
+    assert client.post("/api/train").status_code == 200
+    assert client.get("/api/evaluate/report").status_code == 404
+    assert client.get("/api/evaluate/export").status_code == 404
+
+
+def test_independent_evaluation_requires_a_trained_model_and_known_labels(client):
+    assert client.post("/api/evaluate").status_code == 404
+
+    for label_index, label in enumerate(LABELS[:2]):
+        for variation in range(3):
+            client.post(
+                "/api/samples",
+                json={
+                    "label": label,
+                    "landmarks": landmarks(label_index * 10 + variation),
+                },
+            )
+    assert client.post("/api/train").status_code == 200
+    empty_report = client.post("/api/evaluate")
+    assert empty_report.status_code == 409
+    assert empty_report.json()["detail"]["code"] == "empty_test_dataset"
+
+    assert client.post("/api/labels", json={"label": "새 라벨"}).status_code == 201
+    test_sample = client.post(
+        "/api/test-samples",
+        json={"label": "새 라벨", "landmarks": landmarks(200)},
+    )
+    assert test_sample.status_code == 201
+    unknown_label_report = client.post("/api/evaluate")
+    assert unknown_label_report.status_code == 409
+    assert unknown_label_report.json()["detail"]["code"] == "unknown_test_labels"
 
 
 def test_action_capture_training_prediction_and_invalidation(client):

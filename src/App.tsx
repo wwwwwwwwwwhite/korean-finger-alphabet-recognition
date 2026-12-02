@@ -8,11 +8,13 @@ import {
   CircleHelp,
   Cpu,
   Database,
+  FlaskConical,
   GraduationCap,
   Hand,
   LoaderCircle,
   Plus,
   Play,
+  Printer,
   RotateCcw,
   Trash2,
   VideoOff,
@@ -56,6 +58,20 @@ type TrainReport = {
   test_size: number;
   metric_caveat: string;
 };
+type ReportExport = Pick<TrainReport, "accuracy" | "precision" | "recall" | "f1_score" | "labels" | "confusion_matrix" | "test_size">;
+type IndependentTestReport = {
+  evaluated_at: string;
+  labels: string[];
+  accuracy: number;
+  error_rate: number;
+  error_count: number;
+  test_size: number;
+  precision: number;
+  recall: number;
+  f1_score: number;
+  per_class: ClassMetric[];
+  confusion_matrix: number[][];
+};
 
 const consonants = ["ㄱ", "ㄴ", "ㄷ", "ㄹ", "ㅁ", "ㅂ", "ㅅ", "ㅇ", "ㅈ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ"];
 const vowels = ["ㅏ", "ㅑ", "ㅓ", "ㅕ", "ㅗ", "ㅛ", "ㅜ", "ㅠ", "ㅡ", "ㅣ", "ㅐ", "ㅔ"];
@@ -63,6 +79,8 @@ const letters = [...consonants, ...vowels];
 const CAPTURE_INTERVAL_MS = 300;
 const ACTION_CAPTURE_INTERVAL_MS = 75;
 const ACTION_WINDOW_SIZE = 32;
+const RECOGNITION_PAUSE_MS = 800;
+const LETTER_STABILITY_MS = 350;
 const UPPER_BODY_POSE_INDICES = [11, 12, 13, 14, 15, 16, 23, 24];
 const connections: [number, number][] = [
   [0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8],
@@ -95,6 +113,16 @@ function composeRecognition(entries: RecognitionEntry[]): string {
   return parts.join(" ");
 }
 
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[character] ?? character);
+}
+
 class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) {
     super(localizeApiError(message, status, code));
@@ -111,6 +139,12 @@ function localizeApiError(message: string, status: number, code?: string): strin
   if (code === "insufficient_action_categories") {
     return "동작 모델을 학습하려면 동작 라벨 2개 이상에 클립을 각각 3개 이상 녹화해야 합니다.";
   }
+  if (code === "empty_test_dataset") {
+    return "평가하기 전에 독립 테스트 데이터를 수집하세요.";
+  }
+  if (code === "unknown_test_labels") {
+    return "테스트 라벨 중 학습된 모델에 없는 라벨이 있습니다. 먼저 해당 라벨로 모델을 다시 학습하세요.";
+  }
   const knownMessages: Record<string, string> = {
     "Unsupported label": "지원하지 않는 라벨입니다.",
     "Dataset sample not found": "데이터셋 샘플을 찾을 수 없습니다.",
@@ -118,6 +152,7 @@ function localizeApiError(message: string, status: number, code?: string): strin
     "Model has not been trained": "지문자 모델을 아직 학습하지 않았습니다.",
     "Action model has not been trained": "동작 모델을 아직 학습하지 않았습니다.",
     "Action sample not found": "동작 샘플을 찾을 수 없습니다.",
+    "Test sample not found": "테스트 샘플을 찾을 수 없습니다.",
     "label already exists": "이미 등록된 라벨입니다.",
     "built-in labels cannot be deleted": "기본 지문자 라벨은 삭제할 수 없습니다.",
   };
@@ -142,7 +177,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 function App() {
-  const [page, setPage] = useState<"recognize" | "collect" | "train" | "learn" | "actions">("recognize");
+  const [page, setPage] = useState<"recognize" | "collect" | "train" | "learn" | "actions" | "test">("recognize");
   const [recognitionMode, setRecognitionMode] = useState<"both" | "alphabet" | "actions">("both");
   const [cameraOn, setCameraOn] = useState(false);
   const [cameraError, setCameraError] = useState("");
@@ -162,6 +197,9 @@ function App() {
   const [message, setMessage] = useState("");
   const [working, setWorking] = useState(false);
   const [report, setReport] = useState<TrainReport | null>(null);
+  const [testSummary, setTestSummary] = useState<SampleSummary>({ total: 0, by_label: {} });
+  const [testSamples, setTestSamples] = useState<Sample[]>([]);
+  const [testReport, setTestReport] = useState<IndependentTestReport | null>(null);
   const [modelReady, setModelReady] = useState(false);
   const [apiReady, setApiReady] = useState<boolean | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -235,6 +273,31 @@ function App() {
     }
   }, []);
 
+  const refreshTestSamples = useCallback(async () => {
+    try {
+      const [data, list] = await Promise.all([
+        request<SampleSummary>("/test-samples/summary"),
+        request<Sample[]>("/test-samples"),
+      ]);
+      setTestSummary(data);
+      setTestSamples(list);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "테스트 데이터를 불러오지 못했습니다.");
+    }
+  }, []);
+
+  const refreshTestReport = useCallback(async () => {
+    try {
+      setTestReport(await request<IndependentTestReport>("/evaluate/report"));
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        setTestReport(null);
+        return;
+      }
+      setMessage(error instanceof Error ? error.message : "테스트 평가 결과를 불러오지 못했습니다.");
+    }
+  }, []);
+
   useEffect(() => {
     void request<{ status: string; model_ready?: boolean; action_model_ready?: boolean }>("/health")
       .then((health) => {
@@ -245,11 +308,17 @@ function App() {
       .catch(() => setApiReady(false));
     void refreshSamples();
     void refreshActionSamples();
-  }, [refreshActionSamples, refreshSamples]);
+    void refreshTestSamples();
+    void refreshTestReport();
+  }, [refreshActionSamples, refreshSamples, refreshTestReport, refreshTestSamples]);
 
   useEffect(() => {
     if (page === "collect" || page === "train") void refreshSamples();
-  }, [page, refreshSamples]);
+    if (page === "test") {
+      void refreshTestSamples();
+      void refreshTestReport();
+    }
+  }, [page, refreshSamples, refreshTestReport, refreshTestSamples]);
 
   useEffect(() => {
     if (page === "actions") void refreshActionSamples();
@@ -261,7 +330,7 @@ function App() {
       return;
     }
     setRecognitionPaused(false);
-    const timeout = window.setTimeout(() => setRecognitionPaused(true), 1400);
+    const timeout = window.setTimeout(() => setRecognitionPaused(true), RECOGNITION_PAUSE_MS);
     return () => window.clearTimeout(timeout);
   }, [recognitionEntries]);
 
@@ -518,7 +587,7 @@ function App() {
             }
           }
           if (
-            page === "collect"
+            (page === "collect" || page === "test")
             && collecting
             && points
             && !captureRequestInFlight.current
@@ -526,18 +595,28 @@ function App() {
           ) {
             lastCaptureAt.current = now;
             captureRequestInFlight.current = true;
-            void request<Sample>("/samples", {
+            const isIndependentTest = page === "test";
+            void request<Sample>(isIndependentTest ? "/test-samples" : "/samples", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ label: selected, landmarks: points, session_id: captureSessionId.current }),
             }).then((sample) => {
-              setSamples((current) => [...current, sample]);
-              setModelReady(false);
-              setReport(null);
-              setSummary((current) => ({
-                total: current.total + 1,
-                by_label: { ...current.by_label, [selected]: (current.by_label[selected] ?? 0) + 1 },
-              }));
+              if (isIndependentTest) {
+                setTestSamples((current) => [...current, sample]);
+                setTestReport(null);
+                setTestSummary((current) => ({
+                  total: current.total + 1,
+                  by_label: { ...current.by_label, [selected]: (current.by_label[selected] ?? 0) + 1 },
+                }));
+              } else {
+                setSamples((current) => [...current, sample]);
+                setModelReady(false);
+                setReport(null);
+                setSummary((current) => ({
+                  total: current.total + 1,
+                  by_label: { ...current.by_label, [selected]: (current.by_label[selected] ?? 0) + 1 },
+                }));
+              }
             }).catch((error: unknown) => {
               if (error instanceof ApiError && error.code === "duplicate_sample") {
                 if (Date.now() - lastDuplicateNoticeAt.current > 3000) {
@@ -639,8 +718,8 @@ function App() {
                 const confidence = smoothed.reduce((total, item) => total + item.confidence, 0) / smoothed.length;
                 const next = { label: best[0], confidence };
                 setStablePrediction(next);
-                const isStable = predictionWindow.current.length >= 5
-                  && smoothed.length >= 4
+                const isStable = predictionWindow.current.length >= 4
+                  && smoothed.length >= 3
                   && confidence >= threshold;
                 if (!isStable) {
                   candidateLabel.current = null;
@@ -656,7 +735,7 @@ function App() {
                 }
                 if (
                   committedLabel.current !== next.label
-                  && now - candidateSince.current >= 700
+                  && now - candidateSince.current >= LETTER_STABILITY_MS
                 ) {
                   setRecognitionEntries((current) => [...current, { kind: "letter", label: next.label }]);
                   committedLabel.current = next.label;
@@ -738,6 +817,46 @@ function App() {
     }
   };
 
+  const deleteTestSample = async (id: string) => {
+    try {
+      await request(`/test-samples/${encodeURIComponent(id)}`, { method: "DELETE" });
+      setTestReport(null);
+      await refreshTestSamples();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "테스트 샘플을 삭제하지 못했습니다.");
+    }
+  };
+
+  const evaluateTestDataset = async () => {
+    setWorking(true);
+    setMessage("");
+    try {
+      const result = await request<IndependentTestReport>("/evaluate", { method: "POST" });
+      setTestReport(result);
+      setMessage("독립 테스트 평가를 완료했습니다.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "독립 테스트 평가에 실패했습니다.");
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const exportTestReport = async () => {
+    try {
+      const response = await fetch(`${API}/evaluate/export`);
+      if (!response.ok) throw new Error(`테스트 결과 내보내기에 실패했습니다 (${response.status})`);
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "한국어_독립_테스트_결과.json";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "테스트 결과를 내보내지 못했습니다.");
+    }
+  };
+
   const exportCsv = async () => {
     try {
       const response = await fetch(`${API}/samples/export`);
@@ -748,10 +867,195 @@ function App() {
       link.href = url;
       link.download = "한국어_손가락문자.csv";
       link.click();
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "CSV를 내보내지 못했습니다.");
     }
+  };
+
+  const exportTestCsv = async () => {
+    try {
+      const response = await fetch(`${API}/test-samples/export`);
+      if (!response.ok) throw new Error(`테스트 CSV 내보내기에 실패했습니다 (${response.status})`);
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "한국어_독립_테스트_데이터.csv";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "테스트 데이터를 내보내지 못했습니다.");
+    }
+  };
+
+  const exportReportImage = (
+    report: ReportExport,
+    title: string,
+    filename: string,
+    subtitle: string,
+    extraMetrics: [string, number][] = [],
+  ) => {
+    const canvas = document.createElement("canvas");
+    const rowHeight = 34;
+    const width = 1200;
+    const matrixTop = 300;
+    const height = matrixTop + (report.labels.length + 2) * rowHeight + 50;
+    const scale = window.devicePixelRatio || 1;
+    canvas.width = width * scale;
+    canvas.height = height * scale;
+    const context = canvas.getContext("2d");
+    if (!context) {
+      setMessage("결과 이미지 캔버스를 만들 수 없습니다.");
+      return;
+    }
+
+    context.scale(scale, scale);
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, width, height);
+    context.fillStyle = "#20232f";
+    context.font = "700 30px 'Apple SD Gothic Neo', sans-serif";
+    context.fillText(title, 48, 56);
+    context.fillStyle = "#777b89";
+    context.font = "14px 'Apple SD Gothic Neo', sans-serif";
+    context.fillText(
+      subtitle,
+      48,
+      84,
+    );
+
+    const metrics: [string, number][] = [
+      ["Accuracy", report.accuracy],
+      ["Precision (macro)", report.precision],
+      ["Recall (macro)", report.recall],
+      ["F1-score (macro)", report.f1_score],
+      ...extraMetrics,
+    ];
+    const metricWidth = 205;
+    metrics.forEach(([label, value], index) => {
+      const x = 48 + index * (metricWidth + 14);
+      context.fillStyle = "#f7f6ff";
+      context.fillRect(x, 115, metricWidth, 100);
+      context.fillStyle = "#777b89";
+      context.font = "14px sans-serif";
+      context.fillText(label, x + 16, 145);
+      context.fillStyle = "#5143c3";
+      context.font = "700 28px sans-serif";
+      context.fillText(`${(value * 100).toFixed(1)}%`, x + 16, 185);
+    });
+    context.fillStyle = "#20232f";
+    context.font = "700 19px 'Apple SD Gothic Neo', sans-serif";
+    context.fillText("혼동 행렬 · 행 = 실제, 열 = 예측", 48, 255);
+
+    const cellWidth = Math.min(64, 820 / (report.labels.length + 1));
+    const matrixLeft = 48;
+    context.font = "13px 'Apple SD Gothic Neo', sans-serif";
+    report.labels.forEach((label, index) => {
+      context.fillStyle = "#555968";
+      context.textAlign = "center";
+      context.fillText(label, matrixLeft + (index + 1.5) * cellWidth, matrixTop + 20);
+      context.fillText(label, matrixLeft + cellWidth / 2, matrixTop + (index + 1.5) * rowHeight);
+      report.confusion_matrix[index].forEach((value, columnIndex) => {
+        const x = matrixLeft + (columnIndex + 1) * cellWidth;
+        const y = matrixTop + (index + 1) * rowHeight;
+        context.fillStyle = value === 0 ? "#fafafd" : index === columnIndex ? "#dff7ed" : "#fff0ef";
+        context.fillRect(x, y, cellWidth - 2, rowHeight - 2);
+        context.fillStyle = index === columnIndex ? "#188958" : "#d35e59";
+        context.fillText(String(value), x + cellWidth / 2, y + 22);
+      });
+    });
+    context.textAlign = "left";
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        setMessage("평가 결과 이미지를 생성하지 못했습니다.");
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = filename;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }, "image/png");
+  };
+
+  const printReport = (
+    report: ReportExport,
+    title: string,
+    subtitle: string,
+    extraMetrics: [string, number][] = [],
+  ) => {
+    const printWindow = window.open("", "_blank");
+    if (!printWindow) {
+      setMessage("PDF 저장 창이 차단되었습니다. 브라우저에서 팝업을 허용한 뒤 다시 시도하세요.");
+      return;
+    }
+    const metricRows = [
+      ["Accuracy", report.accuracy],
+      ["Precision (macro)", report.precision],
+      ["Recall (macro)", report.recall],
+      ["F1-score (macro)", report.f1_score],
+      ...extraMetrics,
+    ].map(([label, value]) => `<tr><th>${escapeHtml(String(label))}</th><td>${(Number(value) * 100).toFixed(1)}%</td></tr>`).join("");
+    const headerCells = report.labels.map((label) => `<th>${escapeHtml(label)}</th>`).join("");
+    const matrixRows = report.confusion_matrix.map((row, rowIndex) => (
+      `<tr><th>${escapeHtml(report.labels[rowIndex])}</th>${row.map((value, columnIndex) => (
+        `<td class="${rowIndex === columnIndex ? "correct" : value ? "incorrect" : ""}">${value}</td>`
+      )).join("")}</tr>`
+    )).join("");
+    printWindow.document.write(`<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title><style>
+      body{font-family:Arial,'Apple SD Gothic Neo',sans-serif;color:#20232f;margin:36px}
+      h1{font-size:24px;margin-bottom:8px}p{color:#777b89;font-size:12px}
+      table{border-collapse:collapse;margin:18px 0;width:100%}th,td{border:1px solid #dfe1e8;padding:8px;text-align:center}
+      th{background:#f5f5f9}.correct{background:#dff7ed;color:#188958;font-weight:bold}
+      .incorrect{background:#fff0ef;color:#d35e59}
+      @media print{body{margin:12mm}h1{font-size:20px}}
+    </style></head><body><h1>${escapeHtml(title)}</h1>
+      <p>${escapeHtml(subtitle)}</p>
+      <h2>평가 지표</h2><table>${metricRows}</table>
+      <h2>혼동 행렬 · 행 = 실제, 열 = 예측</h2><table><thead><tr><th>실제 \\ 예측</th>${headerCells}</tr></thead><tbody>${matrixRows}</tbody></table>
+      <script>window.onload=()=>window.print();</script></body></html>`);
+    printWindow.document.close();
+  };
+
+  const exportIndependentReportImage = () => {
+    if (!testReport) return;
+    exportReportImage(
+      testReport,
+      "독립 테스트 평가 결과",
+      "한국어_독립_테스트_결과.png",
+      `${new Date(testReport.evaluated_at).toLocaleString("ko-KR")} · 테스트 샘플 ${testReport.test_size}개`,
+      [["Error rate", testReport.error_rate]],
+    );
+  };
+
+  const printIndependentReport = () => {
+    if (!testReport) return;
+    printReport(
+      testReport,
+      "독립 테스트 평가 결과",
+      `${new Date(testReport.evaluated_at).toLocaleString("ko-KR")} · 테스트 샘플 ${testReport.test_size}개 · 오류 ${testReport.error_count}개`,
+      [["Error rate", testReport.error_rate]],
+    );
+  };
+
+  const exportTrainingReportImage = () => {
+    if (!report) return;
+    exportReportImage(
+      report,
+      "학습 모델 평가 결과",
+      "한국어_학습_평가_결과.png",
+      `분리된 테스트 세트 · 학습 샘플 ${report.train_size}개 / 테스트 샘플 ${report.test_size}개`,
+    );
+  };
+
+  const printTrainingReport = () => {
+    if (!report) return;
+    printReport(
+      report,
+      "학습 모델 평가 결과",
+      `분리된 테스트 세트 · 학습 샘플 ${report.train_size}개 / 테스트 샘플 ${report.test_size}개`,
+    );
   };
 
   const trainModel = async () => {
@@ -880,7 +1184,11 @@ function App() {
     if (!label || deletingLabel) return;
     setDeletingLabel(true);
     try {
-      const result = await request<{ labels: string[]; deleted_samples: number }>(
+      const result = await request<{
+        labels: string[];
+        deleted_samples: number;
+        deleted_test_samples: number;
+      }>(
         `/labels?label=${encodeURIComponent(label)}`,
         { method: "DELETE" },
       );
@@ -896,7 +1204,7 @@ function App() {
       setModelReady(false);
       setReport(null);
       setLabelToDelete(null);
-      setMessage(`“${label}” 동작을 삭제했습니다. 샘플 ${result.deleted_samples}개도 삭제했습니다.`);
+      setMessage(`“${label}” 동작을 삭제했습니다. 학습 샘플 ${result.deleted_samples}개와 테스트 샘플 ${result.deleted_test_samples}개도 삭제했습니다.`);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "사용자 동작을 삭제하지 못했습니다.");
     } finally {
@@ -910,7 +1218,7 @@ function App() {
   const recognizedText = recognitionPaused
     ? polishKoreanText(rawRecognizedText)
     : rawRecognizedText;
-  const pageModelReady = page === "actions" ? actionModelReady : modelReady || actionModelReady;
+  const pageModelReady = page === "actions" ? actionModelReady : modelReady || (page === "recognize" && actionModelReady);
   const camera = (
     <div className="camera-shell">
       <video ref={videoRef} className={cameraOn ? "camera-video active" : "camera-video"} playsInline muted />
@@ -947,6 +1255,7 @@ function App() {
             ["actions", "동작 데이터·학습", Activity],
             ["collect", "문자 데이터 수집", Database],
             ["train", "문자 모델 학습", Cpu],
+            ["test", "독립 테스트 평가", FlaskConical],
             ["learn", "문자 학습 안내", GraduationCap],
           ] as const).map(([id, label, Icon]) => (
             <button key={id} className={page === id ? "nav-item selected" : "nav-item"} aria-label={label} title={label} onClick={() => setPage(id)}>
@@ -964,8 +1273,8 @@ function App() {
         <div className="page-heading">
           <div>
             <div className="eyebrow">{page === "actions" ? "한국 수어 · 동작 인식" : "한국 수어 · 지문자"}</div>
-            <h1>{page === "recognize" ? "통합 수어 인식" : page === "actions" ? "동작 데이터 및 학습" : page === "collect" ? "지문자 데이터 수집" : page === "train" ? "지문자 모델 학습" : "한글 지문자 안내"}</h1>
-            <p>{page === "recognize" ? "한글 지문자와 학습한 동작을 실시간으로 인식해 하나의 문장으로 표시합니다." : page === "actions" ? "통합 인식에 사용할 동작 클립을 녹화하고 모델을 학습합니다." : page === "collect" ? "직접 라벨을 지정해 학습 데이터를 수집하세요. 기본 샘플은 포함되어 있지 않습니다." : page === "train" ? "수집한 샘플로 랜덤 포레스트 모델을 평가합니다." : "기본 한글 지문자 범주를 살펴보세요."}</p>
+            <h1>{page === "recognize" ? "통합 수어 인식" : page === "actions" ? "동작 데이터 및 학습" : page === "collect" ? "지문자 데이터 수집" : page === "train" ? "지문자 모델 학습" : page === "test" ? "독립 테스트 평가" : "한글 지문자 안내"}</h1>
+            <p>{page === "recognize" ? "한글 지문자와 학습한 동작을 실시간으로 인식해 하나의 문장으로 표시합니다." : page === "actions" ? "통합 인식에 사용할 동작 클립을 녹화하고 모델을 학습합니다." : page === "collect" ? "직접 라벨을 지정해 학습 데이터를 수집하세요. 기본 샘플은 포함되어 있지 않습니다." : page === "train" ? "수집한 샘플로 랜덤 포레스트 모델을 평가합니다." : page === "test" ? "학습에 사용하지 않은 새 데이터로 모델을 평가합니다." : "기본 한글 지문자 범주를 살펴보세요."}</p>
           </div>
           <div className="heading-badge"><span className={pageModelReady ? "status-dot good" : "status-dot"} />{pageModelReady ? "모델 준비됨" : "학습된 모델 없음"}</div>
         </div>
@@ -993,7 +1302,7 @@ function App() {
                   {recognizedText || <span className="text-placeholder">인식된 지문자와 동작이 여기에 표시됩니다…</span>}
                 </div>
                 <div className="text-actions">
-                  <span className="unified-auto-note"><Check size={14} /> 1.4초 동안 입력이 없으면 자주 쓰는 표현을 로컬 규칙으로 다듬습니다 · 외부 전송 없음</span>
+                  <span className="unified-auto-note"><Check size={14} /> 0.8초 동안 입력이 없으면 자주 쓰는 표현을 로컬 규칙으로 다듬습니다 · 외부 전송 없음</span>
                   <button className="button secondary" onClick={() => setRecognitionEntries((current) => current.slice(0, -1))} disabled={!recognitionEntries.length}><RotateCcw size={15} /> 실행 취소</button>
                   <button className="button ghost-danger" onClick={() => setRecognitionEntries([])} disabled={!recognitionEntries.length}><Trash2 size={15} /> 지우기</button>
                 </div>
@@ -1139,7 +1448,12 @@ function App() {
               {collecting && <div className="capture-notice"><i className="pulse-dot" />300ms마다 샘플을 수집합니다 · 비슷한 손 모양은 건너뛰므로 샘플 사이에 손을 움직여 주세요</div>}
             </section>
             <section className="panel dataset-panel">
-              <div className="panel-heading"><div><h2>데이터셋</h2><p>라벨이 지정된 샘플 {summary.total}개</p></div><button className="icon-button export-button" onClick={() => void exportCsv()} title="CSV 내보내기"><ArrowDownToLine size={17} /></button></div>
+              <div className="panel-heading">
+                <div><h2>학습 데이터셋</h2><p>라벨이 지정된 샘플 {summary.total}개</p></div>
+                <button className="button secondary dataset-download" disabled={!summary.total} onClick={() => void exportCsv()} title="학습 데이터 CSV 다운로드">
+                  <ArrowDownToLine size={15} /> 학습 데이터 CSV 다운로드
+                </button>
+              </div>
               <div className="letter-groups collection-picker">
                 <div className="letter-row"><span className="group-label">자음</span><div className="letter-chips">{consonants.map((letter) => <button key={letter} onClick={() => setSelected(letter)} className={selected === letter ? "letter-chip selected-letter" : "letter-chip"}>{letter}<small>{summary.by_label[letter] ?? 0}</small></button>)}</div></div>
                 <div className="letter-row"><span className="group-label">모음</span><div className="letter-chips">{vowels.map((letter) => <button key={letter} onClick={() => setSelected(letter)} className={selected === letter ? "letter-chip selected-letter" : "letter-chip"}>{letter}<small>{summary.by_label[letter] ?? 0}</small></button>)}</div></div>
@@ -1154,6 +1468,95 @@ function App() {
               </div>
               <div className="privacy-note"><AlertCircle size={15} />랜드마크 좌표만 저장하며 카메라 영상은 업로드하지 않습니다.</div>
             </section>
+          </div>
+        )}
+
+        {page === "test" && (
+          <div className="collect-grid">
+            <section className="panel camera-panel">
+              <div className="panel-heading">
+                <div><h2>독립 테스트 샘플 수집</h2><p>학습에 사용하지 않은 새 촬영 데이터만 수집하세요</p></div>
+                <span className="soft-tag">별도 데이터셋</span>
+              </div>
+              {camera}
+              <div className="capture-controls">
+                <div><b>테스트 라벨:</b> <span className="selected-label">{selected}</span> <span className="muted">· {testSummary.by_label[selected] ?? 0}개</span></div>
+                {!collecting
+                  ? <button className="button primary" disabled={!cameraOn || !hasHand} onClick={() => { lastCaptureAt.current = 0; captureSessionId.current = crypto.randomUUID(); setCollecting(true); }}><Database size={16} /> 테스트 수집</button>
+                  : <button className="button danger" onClick={() => setCollecting(false)}><X size={16} /> 수집 중지</button>}
+              </div>
+              {collecting && <div className="capture-notice"><i className="pulse-dot" />학습 데이터와 다른 시간·환경에서 손 모양을 다시 촬영하세요. 이미 학습 데이터에 있는 유사 샘플은 제외됩니다.</div>}
+              <div className="letter-groups collection-picker test-label-picker">
+                <div className="letter-row"><span className="group-label">자음</span><div className="letter-chips">{consonants.map((letter) => <button key={letter} onClick={() => setSelected(letter)} className={selected === letter ? "letter-chip selected-letter" : "letter-chip"}>{letter}</button>)}</div></div>
+                <div className="letter-row"><span className="group-label">모음</span><div className="letter-chips">{vowels.map((letter) => <button key={letter} onClick={() => setSelected(letter)} className={selected === letter ? "letter-chip selected-letter" : "letter-chip"}>{letter}</button>)}</div></div>
+                {customLabels.length > 0 && <div className="letter-row"><span className="group-label custom-group-label">사용자 지정</span><div className="letter-chips">{customLabels.map((label) => <button key={label} onClick={() => setSelected(label)} className={selected === label ? "letter-chip selected-letter custom-chip" : "letter-chip custom-chip"}>{label}</button>)}</div></div>}
+              </div>
+              <div className="test-set-guidance"><AlertCircle size={15} />가능하면 전체 30–50개를 목표로 하고, 평가할 각 라벨에서 여러 번 촬영해 주세요. 테스트 데이터는 모델 학습에 사용되지 않습니다.</div>
+            </section>
+
+            <div className="right-column">
+              <section className="panel dataset-panel">
+                <div className="panel-heading">
+                  <div><h2>독립 테스트 데이터</h2><p>총 {testSummary.total}개 · 라벨 {Object.values(testSummary.by_label).filter((count) => count > 0).length}개</p></div>
+                  <div className="test-data-actions">
+                    <button className="button secondary dataset-download" disabled={!summary.total} onClick={() => void exportCsv()} title="학습 데이터 CSV 다운로드"><ArrowDownToLine size={15} /> 학습 데이터</button>
+                    <button className="button secondary dataset-download" disabled={!testSummary.total} onClick={() => void exportTestCsv()} title="독립 테스트 데이터 CSV 다운로드"><ArrowDownToLine size={15} /> 테스트 데이터</button>
+                    <button className="button primary" disabled={!modelReady || !testSummary.total || working} onClick={() => void evaluateTestDataset()}>
+                      {working ? <><LoaderCircle size={15} className="spin" /> 평가 중…</> : <><FlaskConical size={15} /> 모델 평가</>}
+                    </button>
+                  </div>
+                </div>
+                <div className="test-label-counts">
+                  {Object.entries(testSummary.by_label).filter(([, count]) => count > 0).map(([label, count]) => <span key={label}><b>{label}</b> {count}개</span>)}
+                  {!testSummary.total && <div className="empty-list">테스트 데이터를 수집하면 라벨별 개수가 표시됩니다.</div>}
+                </div>
+                <div className="sample-list-heading"><span>테스트 샘플</span><button onClick={() => void refreshTestSamples()}>새로고침</button></div>
+                <div className="sample-list">
+                  {testSamples.slice().reverse().map((sample) => (
+                    <div className="sample-item" key={sample.id}>
+                      <span className="sample-letter">{sample.label}</span>
+                      <code>{sample.id.slice(0, 12)}</code>
+                      <button onClick={() => void deleteTestSample(sample.id)} aria-label={`테스트 샘플 ${sample.id} 삭제`}><Trash2 size={14} /></button>
+                    </div>
+                  ))}
+                  {!testSamples.length && <div className="empty-list">아직 테스트 샘플이 없습니다.</div>}
+                </div>
+                <div className="privacy-note"><AlertCircle size={15} />테스트 데이터는 학습 데이터와 별도 파일로 저장되며 모델 학습에는 포함되지 않습니다.</div>
+              </section>
+
+              {testReport ? (
+                <section className="panel report-panel independent-report">
+                  <div className="panel-heading">
+                    <div><h2>독립 테스트 결과</h2><p>{new Date(testReport.evaluated_at).toLocaleString("ko-KR")} · 테스트 샘플 {testReport.test_size}개</p></div>
+                    <div className="test-data-actions">
+                      <button className="icon-button export-button" onClick={() => void exportTestReport()} title="평가 결과 JSON 다운로드" aria-label="평가 결과 JSON 다운로드"><ArrowDownToLine size={17} /></button>
+                      <span className="soft-tag">별도 테스트</span>
+                    </div>
+                  </div>
+                  <div className="independent-metrics">
+                    <Metric title="정확도" value={`${(testReport.accuracy * 100).toFixed(1)}%`} note="정답 비율" />
+                    <Metric title="Precision" value={`${(testReport.precision * 100).toFixed(1)}%`} note="Macro 평균" />
+                    <Metric title="Recall" value={`${(testReport.recall * 100).toFixed(1)}%`} note="Macro 평균" />
+                    <Metric title="F1-score" value={`${(testReport.f1_score * 100).toFixed(1)}%`} note="Macro 평균" />
+                  </div>
+                  <div className="test-report-error">오류율 {(testReport.error_rate * 100).toFixed(1)}% · 오분류 {testReport.error_count}개</div>
+                  <h3 className="table-title">혼동 행렬 <span>행 = 실제 · 열 = 예측</span></h3>
+                  <div className="matrix-wrap"><table className="matrix"><thead><tr><th></th>{testReport.labels.map((label) => <th key={label}>{label}</th>)}</tr></thead><tbody>{testReport.confusion_matrix.map((row, i) => <tr key={testReport.labels[i]}><th>{testReport.labels[i]}</th>{row.map((value, j) => <td key={j} className={value ? (i === j ? "matrix-hit" : "matrix-miss") : ""}>{value || ""}</td>)}</tr>)}</tbody></table></div>
+                  <h3 className="table-title">라벨별 결과</h3>
+                  <div className="table-scroll"><table><thead><tr><th>라벨</th><th>재현율</th><th>테스트 수</th></tr></thead><tbody>{testReport.per_class.map((row) => <tr key={row.label}><td className="table-letter">{row.label}</td><td>{(row.recall * 100).toFixed(1)}%</td><td>{row.support}</td></tr>)}</tbody></table></div>
+                  <div className="test-result-exports">
+                    <button className="button secondary" onClick={exportIndependentReportImage}><ArrowDownToLine size={15} /> 결과 이미지(PNG)</button>
+                    <button className="button secondary" onClick={printIndependentReport}><Printer size={15} /> PDF로 저장</button>
+                  </div>
+                </section>
+              ) : (
+                <section className="panel empty-report">
+                  <div className="empty-report-icon"><FlaskConical size={24} /></div>
+                  <h2>독립 테스트 평가 전</h2>
+                  <p>학습 데이터와 별도로 샘플을 수집한 뒤 모델 평가를 눌러 정확도, 오류율, 혼동 행렬을 확인하세요.</p>
+                </section>
+              )}
+            </div>
           </div>
         )}
 
@@ -1191,6 +1594,10 @@ function App() {
                   <div className="metric-caveat"><AlertCircle size={14} />{report.metric_caveat}</div>
                   <h3 className="table-title">혼동 행렬 <span>행 = 실제 · 열 = 예측</span></h3>
                   <div className="matrix-wrap"><table className="matrix"><thead><tr><th></th>{report.labels.map((label) => <th key={label}>{label}</th>)}</tr></thead><tbody>{report.confusion_matrix.map((row, i) => <tr key={report.labels[i]}><th>{report.labels[i]}</th>{row.map((value, j) => <td key={j} className={value ? (i === j ? "matrix-hit" : "matrix-miss") : ""}>{value || ""}</td>)}</tr>)}</tbody></table></div>
+                  <div className="test-result-exports">
+                    <button className="button secondary" onClick={exportTrainingReportImage}><ArrowDownToLine size={15} /> 결과 이미지(PNG)</button>
+                    <button className="button secondary" onClick={printTrainingReport}><Printer size={15} /> PDF로 저장</button>
+                  </div>
                 </section>
               </>
             ) : (

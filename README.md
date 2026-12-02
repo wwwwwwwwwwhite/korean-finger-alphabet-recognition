@@ -57,11 +57,22 @@ user's labeled captures.
   rejection, and a scikit-learn Random Forest classifier.
 - Training metrics: accuracy, macro precision/recall/F1, per-letter
   precision/recall/F1, and a confusion matrix.
+- Independent test workflow: collect a separate set of fresh samples after
+  training, then report accuracy, error rate/count, per-class recall, and a
+  confusion matrix without refitting the model. Test samples are stored
+  separately and same-label near-duplicates of training samples are rejected.
+  The latest evaluation report is saved locally and can be downloaded as JSON;
+  it is invalidated when the model or test set changes. Training and test
+  samples can be downloaded separately as CSV; evaluation metrics and the
+  confusion matrix can be saved as a PNG image or printed/saved to PDF.
 - The evaluation uses a stratified sample-level holdout. Since capture sessions
   are not held out as groups, correlations between distinct captures can still
   make metrics optimistic; the report displays this caveat. Use varied captures
   and do not treat a small test score as a real-world guarantee.
 - Real-time prediction confidence threshold and recent-frame smoothing.
+  Static letters are added after at least 3 matching predictions and 350 ms of
+  stability; sentence polishing starts 800 ms after the last recognized item.
+  These faster settings may increase false inputs in exchange for responsiveness.
 - Unified live recognition page with Both, Letters, and Actions modes. The
   alphabet and action classifiers remain independently trained, but share a
   camera view and ordered text output. The action model uses both hands plus
@@ -152,13 +163,18 @@ Open [http://localhost:5173](http://localhost:5173). The Vite dev server proxies
 3. Open **Model Training** and train after at least two labels each have three
    accepted samples. Every label with captured samples must meet that minimum.
    Review the holdout scores, per-class recall, and confusion matrix.
-4. Open **Live Recognition**, allow camera access, and choose **Both**,
+4. Open **Independent Test**, collect fresh examples not used for training
+   (aim for 30–50 examples overall, spread across the labels you want to test),
+   then select **Evaluate Model**. Review accuracy, error rate/count, per-label
+   recall, and the confusion matrix. Keep test examples from separate capture
+   sessions; do not copy training examples into this set.
+5. Open **Live Recognition**, allow camera access, and choose **Both**,
    **Letters**, or **Actions**. Both trained models run together in Both mode;
    stable letters are composed into Hangul syllables, while action labels are
    added to the same text stream. Choose separate confidence thresholds for
    letters and actions. To repeat a held letter or action, show another label
    or briefly remove your hand(s) to re-arm recognition.
-5. Open **Dynamic Actions** to enter a word/action label, keep your upper body
+6. Open **Dynamic Actions** to enter a word/action label, keep your upper body
    and signing hands in the camera view, record one complete motion per clip,
    and save it. Capture at least three varied clips each for two or more
    labels, then train the separate action model. Return to **Live Recognition**
@@ -170,8 +186,10 @@ Adding or deleting samples invalidates the corresponding saved model, so
 retrain before recognition. Captured alphabet landmarks are stored in
 `data/dataset.csv`; the alphabet classifier is stored in
 `data/random_forest.joblib`; custom alphabet labels are stored in
-`data/custom_labels.json`. Dynamic clips and their separate classifier are
-stored in `data/action_samples_body.json` and
+`data/custom_labels.json`. Independent test samples are stored separately in
+`data/test_dataset.csv` and are never used for training. The latest evaluation
+metrics are stored in `data/independent_test_report.json`. Dynamic clips and their
+separate classifier are stored in `data/action_samples_body.json` and
 `data/action_random_forest_body.joblib`. Existing single-hand action clips
 remain in `data/action_samples.json` and are intentionally not used to train
 the new bilateral model. These are local and ignored by Git. Back up the data
@@ -188,6 +206,13 @@ files if you want to preserve your collections.
   `session_id`
 - `DELETE /api/samples/{sample_id}`
 - `GET /api/samples/export`
+- `GET /api/test-samples` and `GET /api/test-samples/summary`
+- `POST /api/test-samples` with a supported label and 21 `{x,y,z}` points
+- `GET /api/test-samples/export`
+- `DELETE /api/test-samples/{sample_id}`
+- `POST /api/evaluate` to evaluate the trained alphabet model on the independent test set
+- `GET /api/evaluate/report` to retrieve the latest saved result
+- `GET /api/evaluate/export` to download the latest result as JSON
 - `POST /api/train`
 - `POST /api/predict` with 21 `{x,y,z}` points
 - `GET /api/actions/summary` and `GET /api/actions/samples`

@@ -30,9 +30,13 @@ def default_data_dir() -> Path:
 
 
 class DatasetStore:
-    def __init__(self, data_dir: Optional[Path] = None) -> None:
+    def __init__(
+        self,
+        data_dir: Optional[Path] = None,
+        csv_filename: str = "dataset.csv",
+    ) -> None:
         self.data_dir = data_dir or default_data_dir()
-        self.csv_path = self.data_dir / "dataset.csv"
+        self.csv_path = self.data_dir / csv_filename
         self.custom_labels_path = self.data_dir / "custom_labels.json"
         self._lock = threading.RLock()
 
@@ -127,6 +131,15 @@ class DatasetStore:
             self._write_custom_labels_unlocked(custom_labels)
             return [*LABELS, *custom_labels], deleted_samples
 
+    def delete_samples_for_label(self, label: str) -> int:
+        with self._lock:
+            rows = self._read_unlocked()
+            remaining_rows = [row for row in rows if row["label"] != label]
+            deleted_samples = len(rows) - len(remaining_rows)
+            if deleted_samples:
+                self._write_unlocked(remaining_rows)
+            return deleted_samples
+
     def _write_custom_labels_unlocked(self, labels: list[str]) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         temporary_path = self.custom_labels_path.with_suffix(".json.tmp")
@@ -150,6 +163,35 @@ class DatasetStore:
         with self._lock:
             rows = self._read_unlocked()
             duplicate_id = self._find_duplicate(label, landmarks, rows)
+            if duplicate_id is not None:
+                raise DuplicateSampleError(duplicate_id)
+            now = self._now()
+            sample = {
+                "id": str(uuid.uuid4()),
+                "label": label,
+                "landmarks": [point.model_dump() for point in landmarks],
+                "session_id": session_id,
+                "created_at": now,
+                "updated_at": now,
+            }
+            rows.append(sample)
+            self._write_unlocked(rows)
+            return sample
+
+    def create_independent_sample(
+        self,
+        label: str,
+        landmarks: list[Landmark],
+        comparison_samples: list[dict[str, Any]],
+        session_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            rows = self._read_unlocked()
+            duplicate_id = self._find_duplicate(
+                label,
+                landmarks,
+                [*rows, *comparison_samples],
+            )
             if duplicate_id is not None:
                 raise DuplicateSampleError(duplicate_id)
             now = self._now()

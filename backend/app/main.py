@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -16,7 +17,7 @@ from .action_model import (
 from .action_schemas import ActionPredictionInput, ActionSampleInput
 from .action_storage import ActionDatasetStore
 from .constants import MIN_SAMPLES_PER_LABEL
-from .model import invalidate_model, load_model, predict, train_model
+from .model import evaluate_model, invalidate_model, load_model, predict, train_model
 from .schemas import CustomLabelInput, PredictionInput, SampleInput, SampleUpdate
 from .storage import CSV_COLUMNS, DatasetStore, DuplicateSampleError
 
@@ -34,11 +35,20 @@ app.add_middleware(
 )
 
 store = DatasetStore()
+test_store = DatasetStore(csv_filename="test_dataset.csv")
 action_store = ActionDatasetStore()
 
 
 def _data_dir() -> Path:
     return store.data_dir
+
+
+def _test_report_path() -> Path:
+    return _data_dir() / "independent_test_report.json"
+
+
+def _invalidate_test_report() -> None:
+    _test_report_path().unlink(missing_ok=True)
 
 
 def _not_found_sample() -> HTTPException:
@@ -77,8 +87,14 @@ def delete_label(label: str = Query(..., min_length=1, max_length=24)) -> dict[s
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Custom label not found") from exc
+    deleted_test_samples = test_store.delete_samples_for_label(label)
     invalidate_model(_data_dir())
-    return {"labels": labels, "deleted_samples": deleted_samples}
+    _invalidate_test_report()
+    return {
+        "labels": labels,
+        "deleted_samples": deleted_samples,
+        "deleted_test_samples": deleted_test_samples,
+    }
 
 
 @app.post("/api/samples", status_code=status.HTTP_201_CREATED)
@@ -97,6 +113,7 @@ def create_sample(body: SampleInput) -> dict[str, Any]:
             },
         ) from exc
     invalidate_model(_data_dir())
+    _invalidate_test_report()
     return sample
 
 
@@ -117,6 +134,142 @@ def dataset_summary() -> dict[str, Any]:
     for sample in samples:
         counts[sample["label"]] += 1
     return {"total": len(samples), "by_label": counts}
+
+
+@app.post("/api/test-samples", status_code=status.HTTP_201_CREATED)
+def create_test_sample(body: SampleInput) -> dict[str, Any]:
+    if body.label not in store.list_labels():
+        raise HTTPException(status_code=422, detail="Unsupported label")
+    try:
+        sample = test_store.create_independent_sample(
+            body.label,
+            body.landmarks,
+            comparison_samples=store.list_samples(),
+            session_id=body.session_id,
+        )
+    except DuplicateSampleError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "duplicate_sample",
+                "message": "A near-identical sample already exists in the training or test dataset.",
+                "existing_sample_id": exc.sample_id,
+            },
+        ) from exc
+    _invalidate_test_report()
+    return sample
+
+
+@app.get("/api/test-samples")
+def list_test_samples(label: Optional[str] = Query(default=None)) -> list[dict[str, str]]:
+    if label is not None and label not in store.list_labels():
+        raise HTTPException(status_code=422, detail="Unsupported label")
+    samples = test_store.list_samples()
+    if label is not None:
+        samples = [sample for sample in samples if sample["label"] == label]
+    return [{"id": sample["id"], "label": sample["label"]} for sample in samples]
+
+
+@app.get("/api/test-samples/summary")
+def test_dataset_summary() -> dict[str, Any]:
+    samples = test_store.list_samples()
+    counts = dict.fromkeys(store.list_labels(), 0)
+    for sample in samples:
+        counts[sample["label"]] += 1
+    return {"total": len(samples), "by_label": counts}
+
+
+@app.get("/api/test-samples/export")
+def export_test_samples() -> Response:
+    output = io.StringIO(newline="")
+    writer = csv.DictWriter(output, fieldnames=CSV_COLUMNS)
+    writer.writeheader()
+    for sample in test_store.list_samples():
+        writer.writerow(
+            {
+                **sample,
+                "landmarks": json.dumps(sample["landmarks"], ensure_ascii=False),
+            }
+        )
+    return Response(
+        content=output.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="test_dataset.csv"'},
+    )
+
+
+@app.delete("/api/test-samples/{sample_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_test_sample(sample_id: str) -> Response:
+    if not test_store.delete_sample(sample_id):
+        raise HTTPException(status_code=404, detail="Test sample not found")
+    _invalidate_test_report()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.post("/api/evaluate")
+def evaluate_test_dataset() -> dict[str, Any]:
+    try:
+        artifact = load_model(_data_dir())
+    except ValueError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    if artifact is None:
+        raise HTTPException(status_code=404, detail="Model has not been trained")
+
+    samples = test_store.list_samples()
+    if not samples:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "empty_test_dataset",
+                "message": "Collect independent test samples before evaluation.",
+            },
+        )
+    model_labels = {str(label) for label in artifact["estimator"].classes_}
+    unknown_labels = sorted({sample["label"] for sample in samples} - model_labels)
+    if unknown_labels:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "unknown_test_labels",
+                "message": "Every test label must be present in the trained model.",
+                "labels": unknown_labels,
+            },
+        )
+    report = {
+        **evaluate_model(artifact, samples),
+        "evaluated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    data_dir = _data_dir()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    destination = _test_report_path()
+    temporary_path = destination.with_suffix(".json.tmp")
+    with temporary_path.open("w", encoding="utf-8") as output:
+        json.dump(report, output, ensure_ascii=False, indent=2)
+    temporary_path.replace(destination)
+    return report
+
+
+@app.get("/api/evaluate/report")
+def get_test_evaluation_report() -> dict[str, Any]:
+    path = _test_report_path()
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="No independent test report is available")
+    with path.open("r", encoding="utf-8") as source:
+        return json.load(source)
+
+
+@app.get("/api/evaluate/export")
+def export_test_evaluation_report() -> Response:
+    path = _test_report_path()
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="No independent test report is available")
+    return Response(
+        content=path.read_text(encoding="utf-8"),
+        media_type="application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="independent_test_report.json"'
+        },
+    )
 
 
 @app.get("/api/samples/export")
@@ -154,6 +307,7 @@ def update_sample(sample_id: str, body: SampleUpdate) -> dict[str, Any]:
     if updated is None:
         raise _not_found_sample()
     invalidate_model(_data_dir())
+    _invalidate_test_report()
     return updated
 
 
@@ -162,6 +316,7 @@ def delete_sample(sample_id: str) -> Response:
     if not store.delete_sample(sample_id):
         raise _not_found_sample()
     invalidate_model(_data_dir())
+    _invalidate_test_report()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -200,11 +355,13 @@ def export_dataset() -> Response:
 @app.post("/api/train")
 def train() -> dict[str, Any]:
     try:
-        return train_model(store.list_samples(), _data_dir())
+        report = train_model(store.list_samples(), _data_dir())
     except ValueError as exc:
         if exc.args and isinstance(exc.args[0], dict):
             raise HTTPException(status_code=409, detail=exc.args[0]) from exc
         raise
+    _invalidate_test_report()
+    return report
 
 
 @app.get("/api/model/report")

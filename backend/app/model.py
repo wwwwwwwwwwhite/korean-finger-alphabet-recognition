@@ -121,6 +121,57 @@ def train_model(samples: list[dict[str, Any]], data_dir: Path) -> dict[str, Any]
     return report
 
 
+def evaluate_model(
+    artifact: dict[str, Any],
+    samples: list[dict[str, Any]],
+) -> dict[str, Any]:
+    estimator = artifact["estimator"]
+    labels = [str(label) for label in estimator.classes_]
+    features = np.vstack(
+        [
+            normalize_landmarks(
+                [Landmark.model_validate(point) for point in sample["landmarks"]]
+            )
+            for sample in samples
+        ]
+    )
+    targets = np.asarray([sample["label"] for sample in samples])
+    predictions = estimator.predict(features)
+    accuracy = float(accuracy_score(targets, predictions))
+    report_data = classification_report(
+        targets,
+        predictions,
+        labels=labels,
+        output_dict=True,
+        zero_division=0,
+    )
+    return {
+        "labels": labels,
+        "accuracy": accuracy,
+        "error_rate": 1.0 - accuracy,
+        "error_count": int(np.count_nonzero(targets != predictions)),
+        "test_size": len(samples),
+        "precision": float(report_data["macro avg"]["precision"]),
+        "recall": float(report_data["macro avg"]["recall"]),
+        "f1_score": float(report_data["macro avg"]["f1-score"]),
+        "per_class": [
+            {
+                "label": label,
+                "precision": float(report_data[label]["precision"]),
+                "recall": float(report_data[label]["recall"]),
+                "f1_score": float(report_data[label]["f1-score"]),
+                "support": int(report_data[label]["support"]),
+            }
+            for label in labels
+        ],
+        "confusion_matrix": confusion_matrix(
+            targets,
+            predictions,
+            labels=labels,
+        ).tolist(),
+    }
+
+
 def load_model(data_dir: Path) -> Optional[dict[str, Any]]:
     path = model_path(data_dir)
     if not path.exists():

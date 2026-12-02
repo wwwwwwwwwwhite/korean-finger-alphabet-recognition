@@ -144,6 +144,20 @@ h1, h2, h3, p { margin-top: 0; }
 .auto-toggle input { width: 14px; height: 14px; accent-color: var(--purple); }
 
 .collect-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(390px, .9fr); gap: 18px; align-items: start; }
+.test-label-picker { margin-top: 15px; }
+.test-set-guidance { display: flex; align-items: flex-start; gap: 7px; margin-top: 13px; padding: 10px 11px; border: 1px solid #e8e5fb; border-radius: 8px; background: #faf9ff; color: #7770a9; font-size: 9px; line-height: 1.55; }
+.test-set-guidance svg { flex: 0 0 auto; margin-top: 1px; }
+.test-label-counts { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 13px; }
+.test-label-counts span { padding: 5px 8px; border: 1px solid #eeecfa; border-radius: 7px; background: #fbfaff; color: #858796; font-size: 9px; }
+.test-label-counts b { color: #5b50bd; }
+.test-data-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; }
+.dataset-download { white-space: nowrap; }
+.independent-report { padding: 18px; }
+.independent-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.independent-metrics .metric-card { min-width: 0; padding: 13px; }
+.test-report-error { margin-top: 9px; color: #777b89; font-size: 10px; text-align: right; }
+.test-result-exports { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.independent-report .table-title { margin-top: 17px; }
 .capture-controls { display: flex; justify-content: space-between; align-items: center; padding-top: 14px; }
 .capture-controls > div { color: #777a88; font-size: 10px; }
 .capture-controls b { color: #424451; }
@@ -293,8 +307,9 @@ button:focus-visible { outline: 3px solid #aaa1f4; outline-offset: 2px; }
   .topbar { height: 62px; gap: 12px; padding: 0 15px; }
   .brand { font-size: 21px; gap: 7px; }
   .brand-sub, .brand-divider, .api-status { display: none; }
-  .main-nav { justify-content: flex-end; gap: 0; }
-  .nav-item { width: 38px; height: 38px; justify-content: center; padding: 0; }
+  .main-nav { min-width: 0; justify-content: flex-start; gap: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .main-nav::-webkit-scrollbar { display: none; }
+  .nav-item { flex: 0 0 38px; width: 38px; height: 38px; justify-content: center; padding: 0; }
   .nav-item span { display: none; }
   .top-actions { gap: 4px; }
   .main { padding: 27px 15px 20px; }
